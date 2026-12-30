@@ -1,4 +1,4 @@
-const CACHE = 'dealer-v4';
+const CACHE = 'dealer-v5';
 const ASSETS = ['/', '/index.html', '/main.js', '/style.css', '/icon-192.png', '/icon-512.png', '/manifest.json',
   '/assets/cards/jack_of_spades.svg', '/assets/cards/jack_of_hearts.svg', '/assets/cards/jack_of_diamonds.svg', '/assets/cards/jack_of_clubs.svg',
   '/assets/cards/queen_of_spades.svg', '/assets/cards/queen_of_hearts.svg', '/assets/cards/queen_of_diamonds.svg', '/assets/cards/queen_of_clubs.svg',

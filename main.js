@@ -381,6 +381,10 @@ const App = {
     if (titleEl) titleEl.style.display = game === 'home' ? 'none' : 'flex';
     const el = document.getElementById('app');
     if (game === 'home')            { el.innerHTML = Views.home(); return; }
+    if (game === 'admin') {
+      if (!AdminDash.isAdminId()) { this.navigate('home'); return; }
+      el.innerHTML = AdminDash.shellHTML(); AdminDash.init(); window.scrollTo(0, 0); return;
+    }
     if (!mode)                      { el.innerHTML = Views.gameLanding(game); return; }
     if (mode === 'tutorial')        { el.innerHTML = Views.tutorial(game); return; }
     if (mode === 'simulation') {
@@ -595,6 +599,13 @@ const Auth = {
     try {
       await Promise.race([TrainingLog.flushNow(), new Promise(r => setTimeout(r, 1500))]);
     } catch (e) { /* flushNow 내부에서 이미 로깅함 — 로그아웃은 계속 진행 */ }
+    // 관리자 대시보드용 Firebase Auth 로그인도 함께 끊는다 — 공용 PC에서
+    // 다음 사람이 대시보드 권한을 물려받지 않게.
+    try {
+      if (window.DealerAuth && window.DealerAuth.adminSignOut) {
+        await Promise.race([window.DealerAuth.adminSignOut(), new Promise(r => setTimeout(r, 1500))]);
+      }
+    } catch (e) { console.error('[Auth] 관리자 로그아웃 실패:', e); }
     localStorage.removeItem(AUTH_STORAGE_KEY);
     sessionStorage.clear();
     window.location.reload();
@@ -626,7 +637,364 @@ const Auth = {
     document.getElementById('login-block').style.display = 'none';
     document.getElementById('top-bar-user-name').textContent = `${employeeId} | ${name}`;
     document.getElementById('top-bar-user').style.display = 'flex';
+    const dashBtn = document.getElementById('admin-dash-btn');
+    if (dashBtn) dashBtn.style.display = AdminDash.ADMIN_IDS.includes(employeeId) ? '' : 'none';
   }
+};
+
+// ---- ADMIN DASHBOARD (2026-12-30) ----
+// 관리자 전용 학습 현황 그래프. trainingDaily(1인 1일 1행)를 기간으로 읽어
+// 화면에서 집계한다. 진입 버튼(상단 📊)은 ADMIN_IDS 사번에게만 보이지만,
+// 그건 화면 숨김일 뿐이고 실제 보호는 firestore.rules의 isAdmin() —
+// Firebase Auth 관리자 계정(PIN)으로 로그인해야만 데이터를 읽을 수 있다
+// (firebase-init.js adminSignIn). 부서는 export-training.js와 같은 기준으로
+// users의 현재 값을 우선하고, Management(관리자/테스트 계정)는 기본 제외.
+const AdminDash = {
+  ADMIN_IDS: ['501482'],
+  GAMES: [
+    { key: 'blackjack', label: 'Blackjack', color: '#3987e5' },
+    { key: 'baccarat',  label: 'Baccarat',  color: '#d95926' },
+    { key: 'roulette',  label: 'Roulette',  color: '#199e70' },
+    { key: 'poker',     label: 'Poker',     color: '#c98500' },
+  ],
+  _days: 30,
+  _incMgmt: false,
+  _rows: null, _users: null, _loadedDays: 0,
+
+  isAdminId() { return !!(Auth.session && this.ADMIN_IDS.includes(Auth.session.employeeId)); },
+
+  _ymd(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; },
+  _dateList(days) {
+    const out = [], d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() - (days - 1));
+    for (let i = 0; i < days; i++) { out.push(this._ymd(d)); d.setDate(d.getDate() + 1); }
+    return out;
+  },
+  _esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); },
+  _fmtMin(m) {
+    m = Math.round(m || 0);
+    if (m < 60) return `${m}분`;
+    const h = Math.floor(m / 60), r = m % 60;
+    return r ? `${h}시간 ${r}분` : `${h}시간`;
+  },
+
+  shellHTML() {
+    return `
+      <div class="adm-page">
+        <div class="adm-head">
+          <h1 class="adm-title">📊 학습 현황</h1>
+          <div class="adm-filters" id="adm-filters" style="display:none">
+            <div class="adm-seg" role="group" aria-label="기간">
+              ${[7, 30, 90].map(n => `<button class="adm-seg-btn${n === this._days ? ' is-on' : ''}" data-days="${n}" onclick="AdminDash.setDays(${n})">${n}일</button>`).join('')}
+            </div>
+            <label class="adm-check"><input type="checkbox" id="adm-inc-mgmt" ${this._incMgmt ? 'checked' : ''} onchange="AdminDash.setIncMgmt(this.checked)"> Management 포함</label>
+            <button class="adm-link-btn" onclick="AdminDash.reload()">↻ 새로 불러오기</button>
+          </div>
+        </div>
+        <div id="adm-body"><div class="adm-msg">불러오는 중...</div></div>
+      </div>`;
+  },
+
+  async init() {
+    const body = document.getElementById('adm-body');
+    try {
+      const auth = await waitForDealerAuth();
+      const user = await auth.adminCurrentUser();
+      if (!user) { this._renderPinForm(); return; }
+      await this.reload();
+    } catch (e) {
+      console.error('[AdminDash] init 실패:', e);
+      if (body) body.innerHTML = `<div class="adm-msg adm-err">${this._esc(Auth._describeError(e))}</div>`;
+    }
+  },
+
+  _renderPinForm(errMsg) {
+    const body = document.getElementById('adm-body');
+    if (!body) return;
+    body.innerHTML = `
+      <form class="adm-pin" onsubmit="event.preventDefault(); AdminDash.submitPin()">
+        <div class="adm-pin-title">관리자 비밀번호</div>
+        <input id="adm-pin-input" class="login-input adm-pin-input" type="password" inputmode="numeric" autocomplete="off" placeholder="비밀번호" />
+        <button type="submit" id="adm-pin-btn" class="login-submit-btn">확인</button>
+        <p class="login-error" id="adm-pin-err" style="${errMsg ? '' : 'display:none'}">${this._esc(errMsg || '')}</p>
+        <p class="adm-pin-note">이 기기에서 한 번 입력하면 로그아웃 전까지 기억됩니다.</p>
+      </form>`;
+    const inp = document.getElementById('adm-pin-input');
+    if (inp) inp.focus();
+  },
+
+  async submitPin() {
+    const inp = document.getElementById('adm-pin-input');
+    const btn = document.getElementById('adm-pin-btn');
+    const pin = inp ? inp.value.trim() : '';
+    if (!pin) return;
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중...'; }
+    try {
+      await window.DealerAuth.adminSignIn(pin);
+      await this.reload();
+    } catch (e) {
+      console.error('[AdminDash] 관리자 로그인 실패:', e);
+      const c = e && e.code;
+      const msg = (c === 'auth/invalid-credential' || c === 'auth/wrong-password' || c === 'auth/invalid-login-credentials')
+        ? '비밀번호가 틀렸습니다.'
+        : c === 'auth/too-many-requests' ? '시도가 너무 많습니다. 잠시 후 다시 시도하세요.'
+        : c === 'auth/configuration-not-found' || c === 'auth/operation-not-allowed' ? 'Firebase 콘솔에서 Authentication(이메일/비밀번호)이 아직 켜지지 않았습니다.'
+        : c === 'auth/user-not-found' ? '관리자 계정이 아직 만들어지지 않았습니다.'
+        : Auth._describeError(e);
+      this._renderPinForm(msg);
+    }
+  },
+
+  async reload() {
+    const body = document.getElementById('adm-body');
+    if (body) body.innerHTML = '<div class="adm-msg">불러오는 중...</div>';
+    try {
+      const dates = this._dateList(90); // 항상 90일치를 받아두고 기간 전환은 화면에서만
+      const [rows, users] = await Promise.all([
+        window.DealerAuth.fetchTrainingDaily(dates[0], dates[dates.length - 1]),
+        window.DealerAuth.fetchAllUsers(),
+      ]);
+      this._rows = rows; this._users = users;
+      if (App._game !== 'admin') return; // 기다리는 사이 화면을 떠났으면 그리지 않는다
+      const f = document.getElementById('adm-filters');
+      if (f) f.style.display = '';
+      this.render();
+    } catch (e) {
+      console.error('[AdminDash] 데이터 조회 실패:', e);
+      if (e && e.code === 'permission-denied') { this._renderPinForm('권한이 없습니다. 관리자 비밀번호로 다시 로그인하세요.'); return; }
+      if (body) body.innerHTML = `<div class="adm-msg adm-err">${this._esc(Auth._describeError(e))}</div>`;
+    }
+  },
+
+  setDays(n) {
+    this._days = n;
+    document.querySelectorAll('.adm-seg-btn').forEach(b => b.classList.toggle('is-on', +b.dataset.days === n));
+    this.render();
+  },
+  setIncMgmt(v) { this._incMgmt = v; this.render(); },
+
+  // ---- 집계 ----
+  _aggregate() {
+    const dates = this._dateList(this._days);
+    const from = dates[0], to = dates[dates.length - 1];
+    const userMap = {};
+    for (const u of this._users || []) userMap[u.employeeId] = u;
+    const deptOf = (id, fallback) => (userMap[id] && userMap[id].department) || fallback || '(부서 없음)';
+    const keep = dept => this._incMgmt || dept !== 'Management';
+
+    const rows = (this._rows || [])
+      .filter(r => r.date >= from && r.date <= to)
+      .map(r => ({ ...r, dept: deptOf(r.employeeId, r.department) }))
+      .filter(r => keep(r.dept));
+
+    const byDate = {};
+    for (const d of dates) byDate[d] = { users: 0, min: 0, g: {} };
+    const people = {}, byGame = {}, byDept = {};
+    for (const g of this.GAMES) byGame[g.key] = { min: 0, count: 0, mistakes: 0 };
+
+    for (const r of rows) {
+      const day = byDate[r.date];
+      day.users += 1;
+      day.min += r.totalMinutes || 0;
+      for (const g of this.GAMES) {
+        day.g[g.key] = (day.g[g.key] || 0) + (r[`${g.key}Minutes`] || 0);
+        byGame[g.key].min += r[`${g.key}Minutes`] || 0;
+        byGame[g.key].count += r[`${g.key}Count`] || 0;
+        byGame[g.key].mistakes += r[`${g.key}Mistakes`] || 0;
+      }
+      const p = people[r.employeeId] || (people[r.employeeId] = {
+        employeeId: r.employeeId, name: (userMap[r.employeeId] && userMap[r.employeeId].name) || r.name,
+        dept: r.dept, days: 0, min: 0, count: 0, mistakes: 0, last: '', g: {},
+      });
+      p.days += 1; p.min += r.totalMinutes || 0; p.count += r.totalCount || 0; p.mistakes += r.totalMistakes || 0;
+      if (r.date > p.last) p.last = r.date;
+      for (const g of this.GAMES) p.g[g.key] = (p.g[g.key] || 0) + (r[`${g.key}Minutes`] || 0);
+    }
+
+    // 등록 인원(활성) — 부서별 참여율의 분모
+    const registered = (this._users || []).filter(u => u.active === true && keep(u.department || '(부서 없음)'));
+    for (const u of registered) {
+      const d = u.department || '(부서 없음)';
+      (byDept[d] || (byDept[d] = { dept: d, registered: 0, users: 0, min: 0 })).registered += 1;
+    }
+    for (const p of Object.values(people)) {
+      const d = byDept[p.dept] || (byDept[p.dept] = { dept: p.dept, registered: 0, users: 0, min: 0 });
+      d.users += 1; d.min += p.min;
+    }
+    const unused = registered.filter(u => !people[u.employeeId]);
+
+    return { dates, byDate, people: Object.values(people).sort((a, b) => b.min - a.min), byGame, byDept: Object.values(byDept).sort((a, b) => b.min - a.min || b.registered - a.registered), registered, unused, today: dates[dates.length - 1] };
+  },
+
+  // ---- 그리기 ----
+  render() {
+    const body = document.getElementById('adm-body');
+    if (!body || !this._rows) return;
+    const a = this._aggregate();
+    const totalMin = a.people.reduce((s, p) => s + p.min, 0);
+    const active = a.people.length;
+    const todayUsers = a.byDate[a.today].users;
+    const pct = a.registered.length ? Math.round(active / a.registered.length * 100) : 0;
+
+    body.innerHTML = `
+      <div class="adm-kpis">
+        ${this._kpi('사용 인원', `${active}명`, `등록 ${a.registered.length}명 중 ${pct}%`)}
+        ${this._kpi('오늘 사용 인원', `${todayUsers}명`, a.today)}
+        ${this._kpi('총 학습시간', this._fmtMin(totalMin), `최근 ${this._days}일`)}
+        ${this._kpi('1인 평균', this._fmtMin(active ? totalMin / active : 0), '사용 인원 기준')}
+      </div>
+      <div class="adm-grid">
+        <section class="adm-card adm-span2">
+          <h2 class="adm-card-title">일별 사용 인원</h2>
+          ${this._dailyUsersChart(a)}
+        </section>
+        <section class="adm-card adm-span2">
+          <h2 class="adm-card-title">일별 학습시간 (게임별)</h2>
+          ${this._legend()}
+          ${this._dailyMinutesChart(a)}
+        </section>
+        <section class="adm-card">
+          <h2 class="adm-card-title">게임별 학습시간</h2>
+          ${this._gameBars(a)}
+        </section>
+        <section class="adm-card">
+          <h2 class="adm-card-title">부서별 참여</h2>
+          ${this._deptBars(a)}
+        </section>
+        <section class="adm-card adm-span2">
+          <h2 class="adm-card-title">개인별 학습 순위 <span class="adm-sub">학습시간순</span></h2>
+          ${this._peopleTable(a)}
+        </section>
+        <section class="adm-card adm-span2">
+          <h2 class="adm-card-title">기간 내 미사용 인원 <span class="adm-sub">${a.unused.length}명</span></h2>
+          ${this._unusedList(a)}
+        </section>
+      </div>`;
+    this._armTooltip();
+  },
+
+  _kpi(label, value, sub) {
+    return `<div class="adm-kpi"><div class="adm-kpi-label">${label}</div><div class="adm-kpi-value">${this._esc(value)}</div><div class="adm-kpi-sub">${this._esc(sub)}</div></div>`;
+  },
+  _legend() {
+    return `<div class="adm-legend">${this.GAMES.map(g => `<span class="adm-legend-item"><i style="background:${g.color}"></i>${g.label}</span>`).join('')}</div>`;
+  },
+  _niceMax(v) {
+    if (v <= 0) return 1;
+    const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
+    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+  },
+  _shortDate(d) { const [, m, dd] = d.split('-'); return `${+m}/${+dd}`; },
+  _xLabels(dates) {
+    const step = dates.length <= 7 ? 1 : dates.length <= 30 ? 5 : 15;
+    return `<div class="adm-x">${dates.map((d, i) => `<span>${(dates.length - 1 - i) % step === 0 ? this._shortDate(d) : ''}</span>`).join('')}</div>`;
+  },
+  _yAxis(max, fmt) {
+    return `<div class="adm-y"><span>${fmt(max)}</span><span>${fmt(max / 2)}</span><span>0</span></div>`;
+  },
+  _dailyUsersChart(a) {
+    const vals = a.dates.map(d => a.byDate[d].users);
+    const max = this._niceMax(Math.max(...vals));
+    const bars = a.dates.map((d, i) => {
+      const v = vals[i];
+      return `<div class="adm-col" data-tip="${this._shortDate(d)} · ${v}명">
+        <div class="adm-bar" style="height:${v / max * 100}%;background:#3987e5"></div></div>`;
+    }).join('');
+    return `<div class="adm-chart">${this._yAxis(max, v => `${Math.round(v)}명`)}<div class="adm-plot"><div class="adm-gridlines"></div><div class="adm-cols">${bars}</div>${this._xLabels(a.dates)}</div></div>`;
+  },
+  _dailyMinutesChart(a) {
+    const max = this._niceMax(Math.max(...a.dates.map(d => a.byDate[d].min)));
+    const fmt = v => v >= 120 ? `${Math.round(v / 60)}h` : `${Math.round(v)}m`;
+    const bars = a.dates.map(d => {
+      const day = a.byDate[d];
+      const tip = `${this._shortDate(d)} · 총 ${this._fmtMin(day.min)}` + this.GAMES.filter(g => day.g[g.key]).map(g => `\n${g.label} ${this._fmtMin(day.g[g.key])}`).join('');
+      const segs = this.GAMES.filter(g => day.g[g.key] > 0)
+        .map(g => `<div class="adm-seg-fill" style="height:${day.g[g.key] / max * 100}%;background:${g.color}"></div>`).join('');
+      return `<div class="adm-col" data-tip="${this._esc(tip)}"><div class="adm-stack">${segs}</div></div>`;
+    }).join('');
+    return `<div class="adm-chart">${this._yAxis(max, fmt)}<div class="adm-plot"><div class="adm-gridlines"></div><div class="adm-cols">${bars}</div>${this._xLabels(a.dates)}</div></div>`;
+  },
+  _hbar(label, value, max, color, valueText, tip) {
+    return `<div class="adm-hrow" data-tip="${this._esc(tip)}">
+      <div class="adm-hlabel">${label}</div>
+      <div class="adm-htrack"><div class="adm-hfill" style="width:${max ? value / max * 100 : 0}%;background:${color}"></div></div>
+      <div class="adm-hval">${this._esc(valueText)}</div></div>`;
+  },
+  _gameBars(a) {
+    const total = this.GAMES.reduce((s, g) => s + a.byGame[g.key].min, 0);
+    const max = Math.max(...this.GAMES.map(g => a.byGame[g.key].min));
+    return this.GAMES.map(g => {
+      const b = a.byGame[g.key];
+      const share = total ? Math.round(b.min / total * 100) : 0;
+      return this._hbar(`<i class="adm-dot" style="background:${g.color}"></i>${g.label}`, b.min, max, g.color,
+        `${this._fmtMin(b.min)} · ${share}%`, `${g.label}: ${this._fmtMin(b.min)} (${share}%)\n문제 ${b.count}개 · 실수 ${b.mistakes}회`);
+    }).join('');
+  },
+  _deptBars(a) {
+    if (!a.byDept.length) return '<div class="adm-empty">데이터가 없습니다.</div>';
+    const max = Math.max(...a.byDept.map(d => d.min));
+    return a.byDept.map(d => {
+      const rate = d.registered ? `${d.users}/${d.registered}명` : `${d.users}명`;
+      return this._hbar(this._esc(d.dept), d.min, max, '#3987e5', `${this._fmtMin(d.min)} · ${rate}`,
+        `${d.dept}: 사용 ${d.users}명 / 등록 ${d.registered}명\n총 ${this._fmtMin(d.min)} · 1인 평균 ${this._fmtMin(d.users ? d.min / d.users : 0)}`);
+    }).join('');
+  },
+  _peopleTable(a) {
+    if (!a.people.length) return '<div class="adm-empty">이 기간에 학습 기록이 없습니다.</div>';
+    const maxMin = a.people[0].min || 1;
+    const rows = a.people.map((p, i) => {
+      const segs = this.GAMES.filter(g => p.g[g.key] > 0)
+        .map(g => `<i style="width:${p.g[g.key] / maxMin * 100}%;background:${g.color}"></i>`).join('');
+      const tip = `${p.name}\n` + this.GAMES.filter(g => p.g[g.key]).map(g => `${g.label} ${this._fmtMin(p.g[g.key])}`).join('\n');
+      return `<tr>
+        <td class="adm-num">${i + 1}</td>
+        <td>${this._esc(p.name)}<span class="adm-id">${this._esc(p.employeeId)}</span></td>
+        <td>${this._esc(p.dept)}</td>
+        <td class="adm-num">${p.days}일</td>
+        <td class="adm-num">${this._fmtMin(p.min)}</td>
+        <td class="adm-mini-cell"><div class="adm-mini" data-tip="${this._esc(tip)}">${segs}</div></td>
+        <td class="adm-num">${p.count}</td>
+        <td class="adm-num">${p.mistakes}</td>
+        <td class="adm-num">${this._shortDate(p.last)}</td>
+      </tr>`;
+    }).join('');
+    return `<div class="adm-table-wrap"><table class="adm-table">
+      <thead><tr><th>#</th><th>이름</th><th>부서</th><th>사용일</th><th>학습시간</th><th>게임 비중</th><th>문제 수</th><th>실수</th><th>최근</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
+  },
+  _unusedList(a) {
+    if (!a.unused.length) return '<div class="adm-empty">모든 등록 인원이 이 기간에 학습했습니다. 🎉</div>';
+    const byDept = {};
+    for (const u of a.unused) (byDept[u.department || '(부서 없음)'] || (byDept[u.department || '(부서 없음)'] = [])).push(u);
+    return Object.keys(byDept).sort().map(d => `
+      <div class="adm-unused-row"><span class="adm-unused-dept">${this._esc(d)} (${byDept[d].length})</span>
+      <span class="adm-unused-names">${byDept[d].map(u => `${this._esc(u.name || u.employeeId)}<span class="adm-id">${this._esc(u.employeeId)}</span>`).join(', ')}</span></div>`).join('');
+  },
+
+  // 막대 위 hover/탭 툴팁 — 하나의 떠 있는 div를 재사용.
+  _armTooltip() {
+    if (this._tipArmed) return;
+    this._tipArmed = true;
+    const tip = document.createElement('div');
+    tip.className = 'adm-tip';
+    document.body.appendChild(tip);
+    const show = (e) => {
+      const t = e.target.closest && e.target.closest('.adm-page [data-tip]');
+      if (!t) { tip.style.display = 'none'; return; }
+      tip.textContent = t.dataset.tip;
+      tip.style.display = 'block';
+      const r = t.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+      let x = r.left + r.width / 2 - w / 2;
+      x = Math.max(8, Math.min(window.innerWidth - w - 8, x));
+      let y = r.top - h - 8;
+      if (y < 8) y = r.bottom + 8;
+      tip.style.left = `${x}px`; tip.style.top = `${y}px`;
+    };
+    document.addEventListener('pointerover', show);
+    document.addEventListener('pointerdown', show);
+    document.addEventListener('scroll', () => { tip.style.display = 'none'; }, true);
+  },
 };
 
 // ---- GAME META ----

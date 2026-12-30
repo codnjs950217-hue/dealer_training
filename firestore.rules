@@ -2,6 +2,11 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // 관리자 대시보드(2026-12-30): Firebase Auth 관리자 계정 1개(이메일/
+    // 비밀번호, uid 고정)만 집계 데이터를 읽는다. 사번 로그인은 Auth가
+    // 없으므로 request.auth는 이 계정으로 로그인했을 때만 존재한다.
+    function isAdmin() { return request.auth != null && request.auth.uid == 'dashboard-admin'; }
+
     // 사번 로그인: 클라이언트(firebase-init.js의 lookupEmployee)는 Firebase
     // Auth 없이 users/{employeeId} 단일 문서를 getDoc으로 직접 조회한다.
     // 따라서 그 한 건의 get만 허용하고, 그 외는 전부 막는다:
@@ -17,7 +22,7 @@ service cloud.firestore {
     // users 문서에는 name/active 외 민감정보를 절대 넣지 말 것.
     match /users/{employeeId} {
       allow get: if true;
-      allow list: if false;
+      allow list: if isAdmin();   // 관리자 대시보드(등록 인원/현재 부서)만
       allow write: if false;
     }
 
@@ -154,7 +159,7 @@ service cloud.firestore {
     // 게임은 0). 숫자 필드는 "있으면 int"로 검증한다.
     function optInt(d, k) { return !(k in d) || d[k] is int; }
     match /trainingDaily/{dayId} {
-      allow read: if false;
+      allow read: if isAdmin();   // 관리자 대시보드만 — 사용자에겐 여전히 비공개
       allow write: if request.resource.data.keys().hasOnly([
                         'date', 'employeeId', 'name', 'department', 'lastAt',
                         'totalMinutes', 'totalCount', 'totalMistakes', 'sessionCount',

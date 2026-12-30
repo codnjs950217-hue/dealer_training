@@ -8289,3 +8289,96 @@ button.bac-choice-pressed:hover, button.bac-choice-pressed:active {
   color: rgba(255,255,255,.5);
   font-size: .74rem; line-height: 1.35;
 }
+
+
+/* ---- ADMIN DASHBOARD (2026-12-30, AdminDash in main.js) ----
+   관리자 전용 학습 현황. 게임 색(--adm-*)은 dataviz 기본 팔레트의 다크 단계
+   (청/주황/청록/황) — 게임 순서 고정, 순위에 따라 다시 칠하지 않는다. */
+.top-bar-dash-btn {
+  background: none; border: 1px solid rgba(201,168,76,.45); border-radius: 6px;
+  font-size: .82rem; line-height: 1; padding: .2rem .35rem; cursor: pointer;
+}
+.top-bar-dash-btn:hover { border-color: var(--gold); }
+.adm-page {
+  --adm-surface: #101e35; --adm-line: rgba(255,255,255,.08);
+  --adm-text: #f0efec; --adm-text-2: #c3c2b7; --adm-muted: #8d8c85;
+  padding: .8rem 16px 2rem; color: var(--adm-text); max-width: 1200px; margin: 0 auto;
+}
+.adm-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem .8rem; margin-bottom: .7rem; }
+.adm-title { font-size: 1.15rem; font-weight: 800; margin: 0; }
+.adm-filters { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }
+.adm-seg { display: inline-flex; border: 1px solid var(--adm-line); border-radius: 8px; overflow: hidden; }
+.adm-seg-btn { background: none; border: none; color: var(--adm-text-2); font-size: .78rem; font-weight: 700; padding: .35rem .7rem; cursor: pointer; }
+.adm-seg-btn + .adm-seg-btn { border-left: 1px solid var(--adm-line); }
+.adm-seg-btn.is-on { background: rgba(201,168,76,.18); color: var(--gold-light); }
+.adm-check { font-size: .76rem; color: var(--adm-text-2); display: inline-flex; align-items: center; gap: .3rem; cursor: pointer; }
+.adm-link-btn { background: none; border: 1px solid var(--adm-line); border-radius: 8px; color: var(--adm-text-2); font-size: .76rem; padding: .35rem .6rem; cursor: pointer; }
+.adm-link-btn:hover, .adm-seg-btn:hover { color: var(--adm-text); }
+.adm-msg { padding: 2rem 0; text-align: center; color: var(--adm-text-2); font-size: .9rem; }
+.adm-err { color: #e66767; }
+.adm-empty { color: var(--adm-muted); font-size: .8rem; padding: .6rem 0; }
+
+.adm-pin { max-width: 280px; margin: 2rem auto; display: flex; flex-direction: column; gap: .7rem; align-items: stretch; text-align: center; }
+.adm-pin-title { font-weight: 800; color: var(--gold-light); }
+.adm-pin-note { font-size: .72rem; color: var(--adm-muted); margin: 0; }
+
+.adm-kpis { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: .6rem; margin-bottom: .6rem; }
+.adm-kpi { background: var(--adm-surface); border: 1px solid var(--adm-line); border-radius: 10px; padding: .6rem .8rem; min-width: 0; }
+.adm-kpi-label { font-size: .72rem; color: var(--adm-text-2); }
+.adm-kpi-value { font-size: 1.35rem; font-weight: 800; margin: .15rem 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.adm-kpi-sub { font-size: .68rem; color: var(--adm-muted); }
+
+.adm-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .6rem; }
+.adm-card { background: var(--adm-surface); border: 1px solid var(--adm-line); border-radius: 10px; padding: .7rem .8rem; min-width: 0; }
+.adm-span2 { grid-column: span 2; }
+.adm-card-title { font-size: .86rem; font-weight: 800; margin: 0 0 .55rem; }
+.adm-sub { font-size: .7rem; font-weight: 600; color: var(--adm-muted); margin-left: .3rem; }
+
+.adm-legend { display: flex; flex-wrap: wrap; gap: .3rem .9rem; margin: -.2rem 0 .5rem; font-size: .72rem; color: var(--adm-text-2); }
+.adm-legend-item { display: inline-flex; align-items: center; gap: .3rem; }
+.adm-legend-item i, .adm-dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
+.adm-dot { margin-right: .35rem; vertical-align: -1px; }
+
+.adm-chart { display: flex; gap: .4rem; height: 150px; }
+.adm-y { display: flex; flex-direction: column; justify-content: space-between; font-size: .64rem; color: var(--adm-muted); text-align: right; min-width: 2.2rem; padding-bottom: 1.1rem; margin-top: -.35rem; font-variant-numeric: tabular-nums; }
+.adm-plot { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
+.adm-gridlines { position: absolute; left: 0; right: 0; top: 0; bottom: 1.1rem; border-top: 1px dashed var(--adm-line); border-bottom: 1px solid rgba(255,255,255,.2); pointer-events: none; }
+.adm-gridlines::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px dashed var(--adm-line); }
+.adm-cols { flex: 1; display: flex; align-items: stretch; gap: 2px; min-height: 0; position: relative; }
+.adm-col { flex: 1; min-width: 0; display: flex; align-items: flex-end; justify-content: center; cursor: default; }
+.adm-col:hover { background: rgba(255,255,255,.05); }
+.adm-bar { width: 100%; max-width: 28px; border-radius: 4px 4px 0 0; min-height: 0; }
+.adm-stack { width: 100%; max-width: 28px; height: 100%; display: flex; flex-direction: column-reverse; gap: 2px; }
+.adm-stack .adm-seg-fill:last-child { border-radius: 4px 4px 0 0; }
+.adm-x { display: flex; gap: 2px; height: 1.1rem; align-items: flex-end; }
+.adm-x span { flex: 1; min-width: 0; font-size: .62rem; color: var(--adm-muted); text-align: center; white-space: nowrap; overflow: visible; }
+
+.adm-hrow { display: grid; grid-template-columns: minmax(5rem, 30%) 1fr auto; align-items: center; gap: .5rem; padding: .28rem 0; font-size: .76rem; }
+.adm-hrow:hover { background: rgba(255,255,255,.04); }
+.adm-hlabel { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--adm-text); }
+.adm-htrack { height: 10px; min-width: 0; }
+.adm-hfill { height: 100%; border-radius: 0 4px 4px 0; }
+.adm-hval { color: var(--adm-text-2); font-variant-numeric: tabular-nums; white-space: nowrap; font-size: .72rem; }
+
+.adm-table-wrap { overflow-x: auto; max-height: 360px; overflow-y: auto; }
+.adm-table { width: 100%; border-collapse: collapse; font-size: .75rem; }
+.adm-table th { position: sticky; top: 0; background: var(--adm-surface); text-align: left; font-weight: 700; color: var(--adm-text-2); padding: .35rem .45rem; border-bottom: 1px solid rgba(255,255,255,.2); white-space: nowrap; }
+.adm-table td { padding: .32rem .45rem; border-bottom: 1px solid var(--adm-line); white-space: nowrap; }
+.adm-num { text-align: right; font-variant-numeric: tabular-nums; }
+.adm-id { color: var(--adm-muted); font-size: .66rem; margin-left: .3rem; }
+.adm-mini-cell { width: 28%; min-width: 90px; }
+.adm-mini { display: flex; gap: 1px; height: 9px; }
+.adm-mini i { display: block; height: 100%; }
+.adm-mini i:last-child { border-radius: 0 3px 3px 0; }
+
+.adm-unused-row { display: flex; gap: .6rem; font-size: .75rem; padding: .3rem 0; border-bottom: 1px solid var(--adm-line); }
+.adm-unused-dept { flex: 0 0 auto; min-width: 7rem; font-weight: 700; color: var(--adm-text-2); }
+.adm-unused-names { color: var(--adm-text); line-height: 1.6; }
+
+.adm-tip { position: fixed; z-index: 9999; display: none; pointer-events: none; white-space: pre-line; background: #1a1a19; color: #f0efec; border: 1px solid rgba(255,255,255,.18); border-radius: 6px; padding: .35rem .55rem; font-size: .72rem; line-height: 1.45; box-shadow: 0 4px 14px rgba(0,0,0,.45); max-width: 240px; }
+
+@media (max-width: 720px) {
+  .adm-kpis { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .adm-grid { grid-template-columns: minmax(0,1fr); }
+  .adm-span2 { grid-column: auto; }
+}

@@ -76,6 +76,8 @@
       Casino Dealer <span class="gold">Training System</span>
     </span>
     <span class="top-bar-user" id="top-bar-user" style="display:none">
+      <!-- 관리자 대시보드(AdminDash, main.js) — ADMIN_IDS 사번에게만 보인다 -->
+      <button class="top-bar-dash-btn" id="admin-dash-btn" style="display:none" onclick="App.navigate('admin')" aria-label="학습 현황">📊</button>
       <span class="top-bar-user-name" id="top-bar-user-name"></span>
       <button class="top-bar-logout-btn" id="logout-btn" onclick="Auth.logout()" aria-label="로그아웃">⏻</button>
     </span>

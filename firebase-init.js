@@ -9,6 +9,9 @@ import {
   collection, query, where, orderBy, limit, getDocs,
   onSnapshot, updateDoc, deleteDoc, deleteField, increment, serverTimestamp, Timestamp,
 } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
+import {
+  getAuth, signInWithEmailAndPassword, signOut,
+} from "https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCJjIW0ufpyKYLYpRPK7_t0xFuVnpFsoWk",
@@ -37,10 +40,13 @@ const firebaseConfig = {
 // default — slightly more request overhead, no functional downside — left
 // on unconditionally rather than only after confirming streaming is
 // actually the problem.
-let db, initError = null;
+let db, fbAuth, initError = null;
 try {
   const app = initializeApp(firebaseConfig);
   db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+  // 관리자 대시보드 전용(2026-12-30). 일반 사번 로그인은 여전히 Firebase
+  // Auth를 쓰지 않는다 — 이건 관리자 비밀번호 1개짜리 계정만을 위한 것.
+  fbAuth = getAuth(app);
 } catch (e) {
   initError = e;
   console.error('[DealerAuth] Firebase 초기화 실패:', e);
@@ -596,6 +602,43 @@ async function logTrainingSession({ employeeId, name, department, game, playMinu
   }, { merge: true });
 }
 
+// ---- 관리자 대시보드 (2026-12-30) ----
+// 사번 로그인엔 진짜 인증이 없어 서버가 "이 요청이 501482인지" 알 수 없다.
+// 그래서 대시보드는 Firebase Auth의 관리자 계정(이메일/비밀번호, uid =
+// ADMIN_UID) 1개로 따로 로그인하고, firestore.rules가 그 uid에게만
+// trainingDaily read / users list를 허용한다. 비밀번호는 사람이 외우는
+// 짧은 PIN이라 Firebase 최소 길이(6자)를 맞추려고 앞에 고정 접두어를
+// 붙여 보낸다 — PIN을 바꾸려면 Firebase 계정 비밀번호를 'dt-admin-'+새PIN
+// 으로 바꾸면 된다. 로그인 상태는 Firebase Auth가 기기에 기억한다.
+const ADMIN_EMAIL = 'admin@casino-dealer-training.app';
+const ADMIN_PW_PREFIX = 'dt-admin-';
+async function adminCurrentUser() {
+  if (initError) throw new Error('Firebase 초기화 실패: ' + initError.message);
+  await fbAuth.authStateReady();
+  return fbAuth.currentUser;
+}
+async function adminSignIn(pin) {
+  if (initError) throw new Error('Firebase 초기화 실패: ' + initError.message);
+  const cred = await signInWithEmailAndPassword(fbAuth, ADMIN_EMAIL, ADMIN_PW_PREFIX + pin);
+  return cred.user;
+}
+async function adminSignOut() {
+  if (fbAuth && fbAuth.currentUser) await signOut(fbAuth);
+}
+// [fromDate, toDate] (YYYY-MM-DD, 양끝 포함)의 trainingDaily 전부.
+async function fetchTrainingDaily(fromDate, toDate) {
+  if (initError) throw new Error('Firebase 초기화 실패: ' + initError.message);
+  const snap = await getDocs(query(collection(db, 'trainingDaily'),
+    where('date', '>=', fromDate), where('date', '<=', toDate)));
+  return snap.docs.map(d => d.data());
+}
+// users 전체(등록 인원·현재 부서) — 관리자 uid만 list 가능.
+async function fetchAllUsers() {
+  if (initError) throw new Error('Firebase 초기화 실패: ' + initError.message);
+  const snap = await getDocs(collection(db, 'users'));
+  return snap.docs.map(d => ({ employeeId: d.id, ...d.data() }));
+}
+
 window.DealerAuth = {
   lookupEmployee, submitRouletteRankScore, getRouletteTopScores,
   createBattleRoom, joinBattleRoom, leaveBattleRoom, startBattleRoom,
@@ -603,6 +646,7 @@ window.DealerAuth = {
   submitBattleResult, finishBattleRoom, endBattleRoom, subscribeBattleRoom,
   fetchBattleRoom,
   logTrainingSession,
+  adminCurrentUser, adminSignIn, adminSignOut, fetchTrainingDaily, fetchAllUsers,
 };
 // Always fire this, even after an init failure — main.js is waiting on it
 // to stop blocking on waitForDealerAuth()'s timeout; lookupEmployee()
